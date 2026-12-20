@@ -85,8 +85,14 @@ async def async_setup_entry(
 
     # Register the device before connecting, so the firmware version and
     # model reported during the first connection have a device to go to
+    # Named fields rather than unpacking DeviceInfo, which Home Assistant
+    # 2026.12 deprecated when device infos became dataclasses
     dr.async_get(hass).async_get_or_create(
-        config_entry_id=entry.entry_id, **coordinator.device_info
+        config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, address)},
+        connections={(dr.CONNECTION_BLUETOOTH, address)},
+        name=coordinator.device_name,
+        manufacturer="SVS",
     )
 
     await coordinator.async_load_preset_records()
