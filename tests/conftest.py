@@ -132,6 +132,8 @@ class FakeSubwoofer:
     - Loading a preset applies it and pushes offsets 0x08 to 0x33 unasked
     - Writes are applied but not echoed
     - silent=True accepts the connection and answers nothing
+    - turn_off() drops the link and takes the sub out of Bluetooth's sight, as
+      switching it off does; off=False brings it back
     - ignore_loads=N ignores the next N preset loads, as if they were lost
     - lose_names={slot: N} loses the next N name replies for a preset slot
     - refuse_connects=N refuses the next N connections, as if out of range
@@ -161,6 +163,7 @@ class FakeSubwoofer:
         }
         self.packing = "separate"
         self.silent = False
+        self.off = False
         self.ignore_loads = 0
         self.lose_names: dict[int, int] = {}
         self.refuse_connects = 0
@@ -173,6 +176,12 @@ class FakeSubwoofer:
         self.connects = 0
         self.received: list[bytes] = []
         self.info_reads: list[str] = []
+
+    async def turn_off(self) -> None:
+        """Switch the subwoofer off."""
+        self.off = True
+        if self.client:
+            await self.client.disconnect()
 
     def settings_bytes(self, start: int = 0, end: int = 52) -> bytes:
         """Return memory ID 4 between two offsets."""
@@ -386,8 +395,10 @@ async def setup_entry(
         patch.object(
             coordinator_module,
             "async_ble_device_from_address",
-            side_effect=lambda hass, address, connectable=True: SimpleNamespace(
-                address=address, name=NAME
+            side_effect=lambda hass, address, connectable=True: (
+                None
+                if address in fake_subs and fake_subs[address].off
+                else SimpleNamespace(address=address, name=NAME)
             ),
         ),
     ):

@@ -159,6 +159,8 @@ class SVSSubwooferCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._idle_timeout = idle_timeout
         self._refresh_interval = refresh_interval
         self._refresh_task: asyncio.Task | None = None
+        # The sub was off or asleep at the start, and has not answered yet
+        self._awaiting_sub = False
         self._client: BleakClient | None = None
         self._frame_assembler = FrameAssembler()
         self._connected = False
@@ -342,6 +344,23 @@ class SVSSubwooferCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Return True if connected and the subwoofer is answering."""
         return self._connected and self._responsive
 
+    @property
+    def in_range(self) -> bool:
+        """Return True if Bluetooth sees the sub, which it does not while it is off."""
+        return bool(
+            async_ble_device_from_address(self.hass, self.address, connectable=True)
+        )
+
+    @callback
+    def async_wait_for_sub(self) -> None:
+        """Start without a connection, and connect once the sub is on."""
+        _LOGGER.info(
+            "SVS Subwoofer at %s is off or out of range, connecting once it is seen",
+            self.address,
+        )
+        self._awaiting_sub = True
+        self._start_keep_alive()
+
     def _note_silence(self) -> None:
         """Record that the sub did not answer, and schedule the next attempt."""
         self._silent_attempts += 1
@@ -400,7 +419,7 @@ class SVSSubwooferCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 f"svs_subwoofer quiet connection {self.address}",
             )
         if (
-            self._refresh_interval > 0
+            (self._refresh_interval > 0 or self._awaiting_sub)
             and not (self._keep_alive or self._quiet_keep_alive)
             and not self._refresh_task
         ):
@@ -413,10 +432,14 @@ class SVSSubwooferCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Periodic connection: briefly reconnect to refresh the settings.
 
         Connecting reads all settings; the idle timer then disconnects again.
-        Nothing is done while a connection is already open.
+        Nothing is done while a connection is already open. A sub that was off
+        at the start is looked for until it has answered once, also without a
+        refresh interval.
         """
-        while True:
-            await asyncio.sleep(self._refresh_interval)
+        while self._awaiting_sub or self._refresh_interval > 0:
+            await asyncio.sleep(
+                KEEP_ALIVE_INTERVAL if self._awaiting_sub else self._refresh_interval
+            )
             if self._manual_disconnect or time.monotonic() < self._retry_at:
                 continue
             async with self._command_lock:
@@ -644,7 +667,7 @@ class SVSSubwooferCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if client is not self._client:
             # Callback from a client we already released
             return
-        _LOGGER.warning("Disconnected from SVS Subwoofer at %s", self.address)
+        _LOGGER.info("Disconnected from SVS Subwoofer at %s", self.address)
         was_responsive = self._responsive
         self._connected = False
         self._responsive = False
@@ -665,6 +688,7 @@ class SVSSubwooferCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._rx_event.set()
         if not self._responsive:
             # First answer on this connection: the sub is really connected
+            self._awaiting_sub = False
             self._responsive = True
             self._silent_attempts = 0
             self._retry_at = 0.0
@@ -752,7 +776,10 @@ class SVSSubwooferCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         try:
             await self._connect()
         except UpdateFailed:
-            self._note_silence()
+            # A sub that Bluetooth does not see is off, asleep, or out of range.
+            # It was not even asked, so that is not silence
+            if self.in_range:
+                self._note_silence()
             raise
 
     async def _ensure_writable(self) -> bool:
