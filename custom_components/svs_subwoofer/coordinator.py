@@ -17,6 +17,7 @@ from homeassistant.const import CONF_DEVICE_ID, CONF_TYPE
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
@@ -27,6 +28,7 @@ from .const import (
     PRESET_MANUAL,
     PRESET_PARAMS,
     QUIET_KEEP_ALIVE_CHAR_UUIDS,
+    SIGNAL_SUBWOOFERS_CHANGED,
     SVS_CHAR_UUID,
     TRIGGER_SUBTYPE_DEFAULT,
     TRIGGER_TYPE_CONNECTED,
@@ -160,7 +162,7 @@ class SVSSubwooferCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._refresh_interval = refresh_interval
         self._refresh_task: asyncio.Task | None = None
         # The sub was off or asleep at the start, and has not been read yet
-        self._awaiting_sub = False
+        self.awaiting_sub = False
         self._client: BleakClient | None = None
         self._frame_assembler = FrameAssembler()
         self._connected = False
@@ -358,7 +360,7 @@ class SVSSubwooferCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "SVS Subwoofer at %s is off or out of range, connecting once it is seen",
             self.address,
         )
-        self._awaiting_sub = True
+        self.awaiting_sub = True
         self._start_keep_alive()
 
     def _note_silence(self) -> None:
@@ -430,7 +432,7 @@ class SVSSubwooferCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 f"svs_subwoofer quiet connection {self.address}",
             )
         if (
-            (self._refresh_interval > 0 or self._awaiting_sub)
+            (self._refresh_interval > 0 or self.awaiting_sub)
             and not (self._keep_alive or self._quiet_keep_alive)
             and not self._refresh_task
         ):
@@ -447,16 +449,14 @@ class SVSSubwooferCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         at the start is looked for until it has been read once, also without a
         refresh interval.
         """
-        while self._awaiting_sub or self._refresh_interval > 0:
+        while self.awaiting_sub or self._refresh_interval > 0:
             await asyncio.sleep(
-                KEEP_ALIVE_INTERVAL if self._awaiting_sub else self._refresh_interval
+                KEEP_ALIVE_INTERVAL if self.awaiting_sub else self._refresh_interval
             )
             if self._manual_disconnect or self._backing_off():
                 continue
             async with self._command_lock:
-                if self._connected:
-                    # A command connected it in the meantime
-                    self._awaiting_sub = self._awaiting_sub and not self._responsive
+                if self._connected and not self.awaiting_sub:
                     continue
                 try:
                     await self._ensure_live(user_initiated=False)
@@ -472,7 +472,6 @@ class SVSSubwooferCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     self._note_silence()
                     continue
                 _LOGGER.debug("Periodic connection refreshed %s", self.address)
-                self._awaiting_sub = False
                 self._schedule_idle_disconnect()
 
     async def _async_wait_responsive(self) -> bool:
@@ -506,8 +505,9 @@ class SVSSubwooferCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 if self._quiet_char_client is not self._client:
                     self._quiet_char_client = self._client
                     self._quiet_char = self._select_quiet_characteristic()
-                if self._quiet_char is None:
-                    # Nothing quiet to read: check the way Constant does
+                if self._quiet_char is None or self.awaiting_sub:
+                    # Nothing quiet to read, or the settings are still to be
+                    # read: check the way Constant does
                     try:
                         await self._ensure_live(user_initiated=False)
                     except UpdateFailed as err:
@@ -719,6 +719,10 @@ class SVSSubwooferCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self._update_device_versions(validated)
                 if any(param in validated for param in PRESET_PARAMS):
                     self._update_active_preset()
+                    if self.awaiting_sub:
+                        # Groups leave a sub out until it has been read
+                        self.awaiting_sub = False
+                        async_dispatcher_send(self.hass, SIGNAL_SUBWOOFERS_CHANGED)
                 if all(param in validated for param in PRESET_PARAMS):
                     self._settings_event.set()
                 # Notify listeners of new data

@@ -124,6 +124,20 @@ async def test_link_lost_during_the_first_connection_is_tried_again(
     assert _state(hass, "number", "volume") == "-15.0"
 
 
+@ALL_MODES
+async def test_lost_settings_are_asked_for_again(
+    hass: HomeAssistant, sub: FakeSubwoofer, setup_entry: SetupEntry, mode: str
+) -> None:
+    """The names alone do not end the search; the settings have to arrive."""
+    entry = await setup_entry({"connection_mode": mode})
+    await _restart_while_off(hass, sub, entry)
+    sub.lose_settings = 1
+    sub.off = False
+    with patch.object(coordinator_module, "LIVENESS_STALE_AFTER", 0.05):
+        await settle(2.0)
+    assert _state(hass, "number", "volume") == "-15.0"
+
+
 async def test_command_to_a_sub_that_is_off_fails(
     hass: HomeAssistant, sub: FakeSubwoofer, setup_entry: SetupEntry
 ) -> None:
