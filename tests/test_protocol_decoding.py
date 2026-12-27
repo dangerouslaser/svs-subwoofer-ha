@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 from homeassistant.core import HomeAssistant
 
 from custom_components.svs_subwoofer.svs_protocol import FrameAssembler, svs_decode
@@ -64,3 +65,20 @@ def test_out_of_range_value_does_not_shift_the_others() -> None:
 def test_frame_builder_matches_decoder() -> None:
     """The test helpers produce frames the integration accepts (sanity check)."""
     assert svs_decode(build_frame(b"\xf2\x00", b"\x00" * 3))["FRAME_RECOGNIZED"]
+
+
+@pytest.mark.parametrize(
+    ("raw", "name"),
+    [
+        (b"\xff" * 8, ""),
+        (b"\x00" * 8, ""),
+        (b"MOVIE\x00\x00\x00", "MOVIE"),
+        (b"MOVIE\x00\xff\xff", "MOVIE"),
+        (b"PRESET 1", "PRESET 1"),
+        ("CIN\u00c9MA".encode() + b"\x00", "CIN\u00c9MA"),
+    ],
+)
+def test_preset_name_ends_where_the_text_ends(raw: bytes, name: str) -> None:
+    """Neither zeros nor blank memory after a name become part of it."""
+    decoded = svs_decode(read_response(9, 0, raw))["VALIDATED_VALUES"]
+    assert decoded == {"PRESET2NAME": name}
