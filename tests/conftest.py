@@ -148,7 +148,8 @@ class FakeSubwoofer:
 
     def __init__(self) -> None:
         self.settings = dict(DEFAULT_SETTINGS)
-        self.preset_names = list(PRESET_NAMES)
+        # None is a name that was never set
+        self.preset_names: list[str | None] = list(PRESET_NAMES)
         self.presets = {
             number: dict(DEFAULT_SETTINGS) | {"VOLUME": volume}
             for number, volume in PRESET_VOLUMES.items()
@@ -208,8 +209,9 @@ class FakeSubwoofer:
                 if self.lose_names.get(slot):
                     self.lose_names[slot] -= 1
                     return []
-                name = self.preset_names[memory_id - 8].encode().ljust(8, b"\x00")
-                return [read_response(memory_id, 0, name)]
+                name = self.preset_names[memory_id - 8]
+                raw = b"\xff" * 8 if name is None else name.encode().ljust(8, b"\x00")
+                return [read_response(memory_id, 0, raw)]
             return []
         if frame_type == b"\xf0\x1f":  # MEMWRITE
             memory_id = int.from_bytes(body[0:4], "little")

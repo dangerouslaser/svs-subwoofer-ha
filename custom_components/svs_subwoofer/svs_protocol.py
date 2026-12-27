@@ -379,9 +379,11 @@ def svs_decode(frame: bytes) -> dict[str, Any]:
 
                     if param_info.limits_type == 2:
                         # String value
-                        # A bad byte must not stop the frame from decoding
-                        value = raw_bytes.decode("utf-8", errors="replace").rstrip(
-                            "\x00"
+                        # A name that was never set is all 0xFF, which is never
+                        # part of UTF-8 text. A bad byte must not stop the frame
+                        # from decoding
+                        value = raw_bytes.rstrip(b"\x00\xff").decode(
+                            "utf-8", errors="replace"
                         )
                     else:
                         # Numeric value

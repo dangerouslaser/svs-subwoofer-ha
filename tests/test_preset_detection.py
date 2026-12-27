@@ -264,6 +264,18 @@ async def test_duplicate_and_reserved_preset_names_get_their_slot(
     ]
 
 
+async def test_presets_never_named_are_shown_by_slot(
+    hass: HomeAssistant, sub: FakeSubwoofer, setup_entry: SetupEntry
+) -> None:
+    """A sub whose presets were never named sends 0xFF, not a name to show."""
+    sub.preset_names = [None, "MOVIE", None]
+    await setup_entry()
+    assert _options(hass) == ["Preset 1", "MOVIE", "Preset 3", "Default", "Manual"]
+    await _select(hass, "Preset 3")
+    assert sub.settings["VOLUME"] == -20
+    assert _preset(hass) == "Preset 3"
+
+
 def _device_id(hass: HomeAssistant) -> str:
     devices = dr.async_get(hass).async_get_devices(identifiers={(DOMAIN, ADDRESS)})
     assert len(devices) == 1
