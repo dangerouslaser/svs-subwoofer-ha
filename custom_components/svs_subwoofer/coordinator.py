@@ -161,7 +161,7 @@ class SVSSubwooferCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._idle_timeout = idle_timeout
         self._refresh_interval = refresh_interval
         self._refresh_task: asyncio.Task | None = None
-        # The sub was off or asleep at the start, and has not been read yet
+        # Waiting for the first settings read after starting disconnected
         self.awaiting_sub = False
         self._client: BleakClient | None = None
         self._frame_assembler = FrameAssembler()
@@ -348,16 +348,16 @@ class SVSSubwooferCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     @property
     def in_range(self) -> bool:
-        """Return True if Bluetooth sees the sub, which it does not while it is off."""
+        """Return True if Bluetooth lists the subwoofer as connectable."""
         return bool(
             async_ble_device_from_address(self.hass, self.address, connectable=True)
         )
 
     @callback
     def async_wait_for_sub(self) -> None:
-        """Start without a connection, and connect once the sub is on."""
+        """Start disconnected and check for the subwoofer in the background."""
         _LOGGER.info(
-            "SVS Subwoofer at %s is off or out of range, connecting once it is seen",
+            "Waiting for Bluetooth to detect SVS Subwoofer at %s",
             self.address,
         )
         self.awaiting_sub = True
@@ -384,10 +384,9 @@ class SVSSubwooferCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
 
     def _backing_off(self) -> bool:
-        """Return True while an automatic reconnect is not due yet.
+        """Return True if the next automatic reconnect should wait.
 
-        A sub that Bluetooth does not see is off, and starts afresh once it is
-        back: what failed as it went off must not delay that.
+        Clear the delay when Bluetooth can no longer find the subwoofer.
         """
         if not self.in_range:
             self._silent_attempts = 0
@@ -445,9 +444,8 @@ class SVSSubwooferCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Periodic connection: briefly reconnect to refresh the settings.
 
         Connecting reads all settings; the idle timer then disconnects again.
-        Nothing is done while a connection is already open. A sub that was off
-        at the start is looked for until it has been read once, also without a
-        refresh interval.
+        If we started disconnected, keep trying until we read the settings,
+        even when the refresh interval is zero.
         """
         while self.awaiting_sub or self._refresh_interval > 0:
             await asyncio.sleep(
@@ -506,8 +504,7 @@ class SVSSubwooferCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     self._quiet_char_client = self._client
                     self._quiet_char = self._select_quiet_characteristic()
                 if self._quiet_char is None or self.awaiting_sub:
-                    # Nothing quiet to read, or the settings are still to be
-                    # read: check the way Constant does
+                    # A Device Information read can't supply the initial settings
                     try:
                         await self._ensure_live(user_initiated=False)
                     except UpdateFailed as err:
@@ -720,7 +717,7 @@ class SVSSubwooferCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 if any(param in validated for param in PRESET_PARAMS):
                     self._update_active_preset()
                     if self.awaiting_sub:
-                        # Groups leave a sub out until it has been read
+                        # Groups can now include this subwoofer
                         self.awaiting_sub = False
                         async_dispatcher_send(self.hass, SIGNAL_SUBWOOFERS_CHANGED)
                 if all(param in validated for param in PRESET_PARAMS):
@@ -793,8 +790,7 @@ class SVSSubwooferCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         try:
             await self._connect()
         except UpdateFailed:
-            # A sub that Bluetooth does not see is off, asleep, or out of range.
-            # It was not even asked, so that is not silence
+            # Only count a missed reply if Bluetooth can find the subwoofer
             if self.in_range:
                 self._note_silence()
             raise

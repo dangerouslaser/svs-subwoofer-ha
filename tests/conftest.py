@@ -132,11 +132,11 @@ class FakeSubwoofer:
     - Loading a preset applies it and pushes offsets 0x08 to 0x33 unasked
     - Writes are applied but not echoed
     - silent=True accepts the connection and answers nothing
-    - turn_off() drops the link and takes the sub out of Bluetooth's sight, as
-      switching it off does; off=False brings it back
+    - turn_off() disconnects the sub and hides it from Bluetooth discovery
+      until off=False
     - ignore_loads=N ignores the next N preset loads, as if they were lost
     - lose_names={slot: N} loses the next N name replies for a preset slot
-    - lose_settings=N loses the next N replies to a full settings read
+    - lose_settings=N drops the next N full settings replies
     - refuse_connects=N refuses the next N connections, as if out of range
     - connect_delay=S keeps a connection being set up for S seconds after the
       link is open (as discovering its services does)
@@ -180,7 +180,7 @@ class FakeSubwoofer:
         self.info_reads: list[str] = []
 
     async def turn_off(self) -> None:
-        """Switch the subwoofer off."""
+        """Simulate switching off the subwoofer."""
         self.off = True
         if self.client:
             await self.client.disconnect()

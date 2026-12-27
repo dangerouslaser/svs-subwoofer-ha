@@ -97,17 +97,15 @@ async def async_setup_entry(
 
     await coordinator.async_load_preset_records()
 
-    # A sub that is off or asleep has its Bluetooth off too. For one that has
-    # been set up before (it has entities) that is an everyday state, not a
-    # failed setup: start disconnected, as when it is switched off later on
+    # Check for existing entities because we register the device even on
+    # the first setup attempt
     set_up_before = er.async_entries_for_config_entry(
         er.async_get(hass), entry.entry_id
     )
     if set_up_before and not coordinator.in_range:
         coordinator.async_wait_for_sub()
     else:
-        # Not ready is not an error: Home Assistant logs the reason, shows it on
-        # the integration, and retries, at once when Bluetooth sees the sub
+        # Let Home Assistant retry setup if the first connection fails
         try:
             await coordinator.async_config_entry_first_refresh()
         except ConfigEntryNotReady:

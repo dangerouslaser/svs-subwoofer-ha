@@ -1,4 +1,4 @@
-"""Tests for a subwoofer that is off or asleep, and so has its Bluetooth off."""
+"""Tests for a subwoofer that is off at startup or switched off later."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ ALL_MODES = pytest.mark.parametrize("mode", ["periodic", "constant", "quiet"])
 
 @pytest.fixture(autouse=True)
 def short_interval():
-    """Look for the sub every 0.1 s instead of every 30 s."""
+    """Shorten the 30-second check interval to 0.1 seconds."""
     with patch.object(coordinator_module, "KEEP_ALIVE_INTERVAL", 0.1):
         yield
 
@@ -29,7 +29,7 @@ def short_interval():
 async def _restart_while_off(
     hass: HomeAssistant, sub: FakeSubwoofer, entry: MockConfigEntry
 ) -> None:
-    """Set the entry up again with the sub off, as a restart does."""
+    """Simulate a Home Assistant restart with the sub off."""
     assert await hass.config_entries.async_unload(entry.entry_id)
     await sub.turn_off()
     await hass.config_entries.async_setup(entry.entry_id)
@@ -41,7 +41,7 @@ def _state(hass: HomeAssistant, platform: str, key: str) -> str:
 
 
 def _problems(caplog: pytest.LogCaptureFixture) -> list[str]:
-    """Return what the integration logged as a warning or an error."""
+    """Return warnings and errors logged by the integration."""
     return [
         record.getMessage()
         for record in caplog.records
@@ -58,7 +58,7 @@ async def test_sub_that_is_off_at_the_start_is_not_a_failed_setup(
     caplog: pytest.LogCaptureFixture,
     mode: str,
 ) -> None:
-    """It is set up as disconnected, with unknown settings and no warnings."""
+    """Setup succeeds without warnings and the settings are unknown."""
     entry = await setup_entry({"connection_mode": mode})
     await _restart_while_off(hass, sub, entry)
     await settle(1.0)
@@ -73,7 +73,7 @@ async def test_sub_that_is_off_at_the_start_is_not_a_failed_setup(
 async def test_sub_is_connected_once_it_is_on(
     hass: HomeAssistant, sub: FakeSubwoofer, setup_entry: SetupEntry, mode: str
 ) -> None:
-    """Its settings are read when it is switched on, without a command."""
+    """Home Assistant reads the settings automatically when the sub powers on."""
     entry = await setup_entry({"connection_mode": mode})
     await _restart_while_off(hass, sub, entry)
     sub.settings["VOLUME"] = -21
@@ -86,7 +86,7 @@ async def test_sub_is_connected_once_it_is_on(
 async def test_periodic_connects_once_and_then_leaves_the_sub_alone(
     hass: HomeAssistant, sub: FakeSubwoofer, setup_entry: SetupEntry
 ) -> None:
-    """Without a refresh interval, only the first connection is made for it."""
+    """With refresh disabled, Periodic disconnects after the initial read."""
     entry = await setup_entry({"connection_mode": "periodic", "disconnect_after": 0.2})
     await _restart_while_off(hass, sub, entry)
     connects_before = sub.connects
@@ -100,7 +100,7 @@ async def test_periodic_connects_once_and_then_leaves_the_sub_alone(
 async def test_sub_that_does_not_answer_when_it_comes_on_is_tried_again(
     hass: HomeAssistant, sub: FakeSubwoofer, setup_entry: SetupEntry
 ) -> None:
-    """A first connection that fails does not end the search."""
+    """Home Assistant retries if the sub refuses the first connection."""
     entry = await setup_entry()
     await _restart_while_off(hass, sub, entry)
     sub.refuse_connects = 1
@@ -112,10 +112,10 @@ async def test_sub_that_does_not_answer_when_it_comes_on_is_tried_again(
 async def test_link_lost_during_the_first_connection_is_tried_again(
     hass: HomeAssistant, sub: FakeSubwoofer, setup_entry: SetupEntry
 ) -> None:
-    """A sub that goes away after its first answer is still looked for."""
+    """Home Assistant reconnects if the link drops during the first read."""
     entry = await setup_entry()
     await _restart_while_off(hass, sub, entry)
-    # The first name is answered, then the link drops before the settings are in
+    # Only the first preset name arrives before the link drops
     sub.lose_settings = 1
     sub.drop_after_writes = 3
     sub.off = False
@@ -128,7 +128,7 @@ async def test_link_lost_during_the_first_connection_is_tried_again(
 async def test_lost_settings_are_asked_for_again(
     hass: HomeAssistant, sub: FakeSubwoofer, setup_entry: SetupEntry, mode: str
 ) -> None:
-    """The names alone do not end the search; the settings have to arrive."""
+    """The settings read is retried even if the preset names arrive."""
     entry = await setup_entry({"connection_mode": mode})
     await _restart_while_off(hass, sub, entry)
     sub.lose_settings = 1
@@ -141,7 +141,7 @@ async def test_lost_settings_are_asked_for_again(
 async def test_command_to_a_sub_that_is_off_fails(
     hass: HomeAssistant, sub: FakeSubwoofer, setup_entry: SetupEntry
 ) -> None:
-    """Someone who sets a value still learns that it did not arrive."""
+    """Setting the volume while the sub is off raises an error."""
     entry = await setup_entry()
     await _restart_while_off(hass, sub, entry)
     with pytest.raises(HomeAssistantError):
@@ -161,7 +161,7 @@ async def test_sub_switched_off_later_is_not_warned_about(
     caplog: pytest.LogCaptureFixture,
     mode: str,
 ) -> None:
-    """Switching the sub off while it is connected is as normal as at the start."""
+    """Switching off a connected sub logs no warnings."""
     await setup_entry({"connection_mode": mode})
     await sub.turn_off()
     await settle(1.0)
@@ -173,7 +173,7 @@ async def test_sub_switched_off_later_is_not_warned_about(
 async def test_sub_that_was_off_is_reconnected_without_a_delay(
     hass: HomeAssistant, sub: FakeSubwoofer, setup_entry: SetupEntry, mode: str
 ) -> None:
-    """Time spent switched off does not build up a wait between reconnects."""
+    """Time spent offline does not delay the next connection."""
     await setup_entry({"connection_mode": mode})
     await sub.turn_off()
     await settle(1.0)
@@ -186,17 +186,13 @@ async def test_sub_that_was_off_is_reconnected_without_a_delay(
 async def test_back_off_ends_once_the_sub_is_out_of_sight(
     hass: HomeAssistant, sub: FakeSubwoofer, setup_entry: SetupEntry, mode: str
 ) -> None:
-    """Bluetooth goes on listing a sub for some minutes after it is switched off.
-
-    The reconnects that fail in that time back off, but that must not delay the
-    connection when the sub is switched on again later.
-    """
+    """The retry delay resets when Bluetooth stops listing the sub."""
     entry = await setup_entry({"connection_mode": mode})
     sub.refuse_connects = 100
     await sub.client.disconnect()
     await settle(1.0)
     assert entry.runtime_data._retry_at > time.monotonic() + 10
-    # Now Bluetooth has forgotten it
+    # The cached Bluetooth entry expires
     await sub.turn_off()
     await settle(0.5)
     sub.refuse_connects = 0
@@ -208,7 +204,7 @@ async def test_back_off_ends_once_the_sub_is_out_of_sight(
 async def test_unloading_stops_looking_for_the_sub(
     hass: HomeAssistant, sub: FakeSubwoofer, setup_entry: SetupEntry
 ) -> None:
-    """Nothing connects to the sub after its entry is unloaded."""
+    """Unloading the entry stops automatic connection attempts."""
     entry = await setup_entry()
     await _restart_while_off(hass, sub, entry)
     connects_before = sub.connects

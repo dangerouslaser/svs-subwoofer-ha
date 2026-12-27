@@ -50,10 +50,9 @@ class SVSGroup:
 
     @property
     def members(self) -> list[SVSSubwooferCoordinator]:
-        """Return the coordinators of the members that can be used, in order.
+        """Return member coordinators in group order.
 
-        One that was off at the start is left out until it has been read: its
-        settings and preset names are not known, so it cannot be compared.
+        Skip members that started offline until they report their settings.
         """
         by_address = {
             coordinator.address.upper(): coordinator
@@ -68,7 +67,7 @@ class SVSGroup:
         return any(member.last_update_success for member in self.members)
 
     def _missing_names(self) -> list[str]:
-        """Return the names of the members that cannot be used."""
+        """Return the names of members a group command will skip."""
         usable = {member.address.upper() for member in self.members}
         titles = {
             str(entry.data.get(CONF_ADDRESS, "")).upper(): entry.title

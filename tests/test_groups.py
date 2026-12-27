@@ -296,7 +296,7 @@ async def test_change_members_in_the_options(
 async def test_member_that_is_off_at_the_start_is_left_out_until_it_is_read(
     hass: HomeAssistant, subs: tuple[FakeSubwoofer, FakeSubwoofer]
 ) -> None:
-    """The group stays usable, names the member, and takes it back once it is on."""
+    """The group reports the missing sub and uses its preset names on return."""
     left, right = subs
     right.preset_names = ["LOW", "MEDIUM", "HIGH"]
     right.presets[1], right.presets[3] = right.presets[3], right.presets[1]
