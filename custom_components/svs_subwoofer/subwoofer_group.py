@@ -50,10 +50,14 @@ class SVSGroup:
 
     @property
     def members(self) -> list[SVSSubwooferCoordinator]:
-        """Return the coordinators of the members that are set up, in order."""
+        """Return member coordinators in group order.
+
+        Skip members that started offline until they report their settings.
+        """
         by_address = {
             coordinator.address.upper(): coordinator
             for coordinator in self.hass.data.get(DOMAIN, {}).values()
+            if not coordinator.awaiting_sub
         }
         return [by_address[a] for a in self.addresses if a in by_address]
 
@@ -63,8 +67,8 @@ class SVSGroup:
         return any(member.last_update_success for member in self.members)
 
     def _missing_names(self) -> list[str]:
-        """Return the names of the members that are not set up."""
-        set_up = {member.address.upper() for member in self.members}
+        """Return the names of members a group command will skip."""
+        usable = {member.address.upper() for member in self.members}
         titles = {
             str(entry.data.get(CONF_ADDRESS, "")).upper(): entry.title
             for entry in self.hass.config_entries.async_entries(DOMAIN)
@@ -72,7 +76,7 @@ class SVSGroup:
         return [
             titles.get(address, address)
             for address in self.addresses
-            if address not in set_up
+            if address not in usable
         ]
 
     def agreed(self, value: Callable[[SVSSubwooferCoordinator], Any]) -> Any | None:

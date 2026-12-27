@@ -132,8 +132,11 @@ class FakeSubwoofer:
     - Loading a preset applies it and pushes offsets 0x08 to 0x33 unasked
     - Writes are applied but not echoed
     - silent=True accepts the connection and answers nothing
+    - turn_off() disconnects the sub and hides it from Bluetooth discovery
+      until off=False
     - ignore_loads=N ignores the next N preset loads, as if they were lost
     - lose_names={slot: N} loses the next N name replies for a preset slot
+    - lose_settings=N drops the next N full settings replies
     - refuse_connects=N refuses the next N connections, as if out of range
     - connect_delay=S keeps a connection being set up for S seconds after the
       link is open (as discovering its services does)
@@ -161,8 +164,10 @@ class FakeSubwoofer:
         }
         self.packing = "separate"
         self.silent = False
+        self.off = False
         self.ignore_loads = 0
         self.lose_names: dict[int, int] = {}
+        self.lose_settings = 0
         self.refuse_connects = 0
         self.connect_delay = 0.0
         self.fail_loads = 0
@@ -173,6 +178,12 @@ class FakeSubwoofer:
         self.connects = 0
         self.received: list[bytes] = []
         self.info_reads: list[str] = []
+
+    async def turn_off(self) -> None:
+        """Simulate switching off the subwoofer."""
+        self.off = True
+        if self.client:
+            await self.client.disconnect()
 
     def settings_bytes(self, start: int = 0, end: int = 52) -> bytes:
         """Return memory ID 4 between two offsets."""
@@ -193,6 +204,9 @@ class FakeSubwoofer:
             memory_id = int.from_bytes(body[0:4], "little")
             offset = int.from_bytes(body[4:6], "little")
             size = int.from_bytes(body[6:8], "little")
+            if memory_id == 4 and self.lose_settings:
+                self.lose_settings -= 1
+                return []
             if memory_id == 4:
                 replies = [
                     read_response(4, offset, self.settings_bytes(offset, offset + size))
@@ -386,8 +400,10 @@ async def setup_entry(
         patch.object(
             coordinator_module,
             "async_ble_device_from_address",
-            side_effect=lambda hass, address, connectable=True: SimpleNamespace(
-                address=address, name=NAME
+            side_effect=lambda hass, address, connectable=True: (
+                None
+                if address in fake_subs and fake_subs[address].off
+                else SimpleNamespace(address=address, name=NAME)
             ),
         ),
     ):

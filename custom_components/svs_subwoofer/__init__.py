@@ -17,7 +17,7 @@ from homeassistant.const import (
 )
 from homeassistant.core import Event, HomeAssistant
 from homeassistant.exceptions import ConfigEntryNotReady
-from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 
 from .const import (
@@ -97,17 +97,23 @@ async def async_setup_entry(
 
     await coordinator.async_load_preset_records()
 
-    # Not ready (for example, the Bluetooth proxy has not seen the sub yet
-    # after a restart) is not an error: Home Assistant logs the reason, shows
-    # it on the integration, and retries, at once when Bluetooth sees the sub
-    try:
-        await coordinator.async_config_entry_first_refresh()
-    except ConfigEntryNotReady:
-        await coordinator.async_shutdown()
-        raise
-    except Exception as err:
-        await coordinator.async_shutdown()
-        raise ConfigEntryNotReady(f"Could not connect to {address}: {err}") from err
+    # Check for existing entities because we register the device even on
+    # the first setup attempt
+    set_up_before = er.async_entries_for_config_entry(
+        er.async_get(hass), entry.entry_id
+    )
+    if set_up_before and not coordinator.in_range:
+        coordinator.async_wait_for_sub()
+    else:
+        # Let Home Assistant retry setup if the first connection fails
+        try:
+            await coordinator.async_config_entry_first_refresh()
+        except ConfigEntryNotReady:
+            await coordinator.async_shutdown()
+            raise
+        except Exception as err:
+            await coordinator.async_shutdown()
+            raise ConfigEntryNotReady(f"Could not connect to {address}: {err}") from err
 
     # Store coordinator
     entry.runtime_data = coordinator

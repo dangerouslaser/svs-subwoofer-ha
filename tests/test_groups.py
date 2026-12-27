@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from unittest.mock import patch
+
 import pytest
 from homeassistant import config_entries
 from homeassistant.const import CONF_NAME, STATE_UNAVAILABLE, STATE_UNKNOWN
@@ -11,7 +13,11 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.svs_subwoofer import device_action, device_trigger
+from custom_components.svs_subwoofer import (
+    coordinator as coordinator_module,
+    device_action,
+    device_trigger,
+)
 from custom_components.svs_subwoofer.const import (
     CONF_ENTRY_TYPE,
     CONF_MEMBERS,
@@ -285,3 +291,36 @@ async def test_change_members_in_the_options(
     assert result["type"] is FlowResultType.CREATE_ENTRY
     await settle()
     assert entry.options[CONF_MEMBERS] == [ADDRESS_2, ADDRESS]
+
+
+async def test_member_that_is_off_at_the_start_is_left_out_until_it_is_read(
+    hass: HomeAssistant, subs: tuple[FakeSubwoofer, FakeSubwoofer]
+) -> None:
+    """The group reports the missing sub and uses its preset names on return."""
+    left, right = subs
+    right.preset_names = ["LOW", "MEDIUM", "HIGH"]
+    right.presets[1], right.presets[3] = right.presets[3], right.presets[1]
+    group = await _add_group(hass)
+    preset = _group_entity(hass, group, "select", "preset")
+    right_entry = next(
+        e for e in hass.config_entries.async_entries(DOMAIN) if e.title == "Right"
+    )
+    with patch.object(coordinator_module, "KEEP_ALIVE_INTERVAL", 0.1):
+        await right.turn_off()
+        await hass.config_entries.async_reload(right_entry.entry_id)
+        await settle()
+
+        select_high = {"entity_id": preset, "option": "HIGH"}
+        with pytest.raises(HomeAssistantError, match="on Right$"):
+            await hass.services.async_call(
+                "select", "select_option", select_high, blocking=True
+            )
+        assert left.settings["VOLUME"] == -10
+
+        right.off = False
+        await settle(1.5)
+    await hass.services.async_call(
+        "select", "select_option", select_high, blocking=True
+    )
+    assert right.settings["VOLUME"] == -10
+    assert hass.states.get(preset).state == "HIGH"

@@ -17,6 +17,7 @@ from homeassistant.const import CONF_DEVICE_ID, CONF_TYPE
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
@@ -27,6 +28,7 @@ from .const import (
     PRESET_MANUAL,
     PRESET_PARAMS,
     QUIET_KEEP_ALIVE_CHAR_UUIDS,
+    SIGNAL_SUBWOOFERS_CHANGED,
     SVS_CHAR_UUID,
     TRIGGER_SUBTYPE_DEFAULT,
     TRIGGER_TYPE_CONNECTED,
@@ -159,6 +161,8 @@ class SVSSubwooferCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._idle_timeout = idle_timeout
         self._refresh_interval = refresh_interval
         self._refresh_task: asyncio.Task | None = None
+        # Waiting for the first settings read after starting disconnected
+        self.awaiting_sub = False
         self._client: BleakClient | None = None
         self._frame_assembler = FrameAssembler()
         self._connected = False
@@ -342,6 +346,23 @@ class SVSSubwooferCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Return True if connected and the subwoofer is answering."""
         return self._connected and self._responsive
 
+    @property
+    def in_range(self) -> bool:
+        """Return True if Bluetooth lists the subwoofer as connectable."""
+        return bool(
+            async_ble_device_from_address(self.hass, self.address, connectable=True)
+        )
+
+    @callback
+    def async_wait_for_sub(self) -> None:
+        """Start disconnected and check for the subwoofer in the background."""
+        _LOGGER.info(
+            "Waiting for Bluetooth to detect SVS Subwoofer at %s",
+            self.address,
+        )
+        self.awaiting_sub = True
+        self._start_keep_alive()
+
     def _note_silence(self) -> None:
         """Record that the sub did not answer, and schedule the next attempt."""
         self._silent_attempts += 1
@@ -361,6 +382,16 @@ class SVSSubwooferCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self.address,
             delay,
         )
+
+    def _backing_off(self) -> bool:
+        """Return True if the next automatic reconnect should wait.
+
+        Clear the delay when Bluetooth can no longer find the subwoofer.
+        """
+        if not self.in_range:
+            self._silent_attempts = 0
+            self._retry_at = 0.0
+        return time.monotonic() < self._retry_at
 
     def _schedule_idle_disconnect(self) -> None:
         """Schedule disconnection after idle timeout.
@@ -400,7 +431,7 @@ class SVSSubwooferCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 f"svs_subwoofer quiet connection {self.address}",
             )
         if (
-            self._refresh_interval > 0
+            (self._refresh_interval > 0 or self.awaiting_sub)
             and not (self._keep_alive or self._quiet_keep_alive)
             and not self._refresh_task
         ):
@@ -413,14 +444,17 @@ class SVSSubwooferCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Periodic connection: briefly reconnect to refresh the settings.
 
         Connecting reads all settings; the idle timer then disconnects again.
-        Nothing is done while a connection is already open.
+        If we started disconnected, keep trying until we read the settings,
+        even when the refresh interval is zero.
         """
-        while True:
-            await asyncio.sleep(self._refresh_interval)
-            if self._manual_disconnect or time.monotonic() < self._retry_at:
+        while self.awaiting_sub or self._refresh_interval > 0:
+            await asyncio.sleep(
+                KEEP_ALIVE_INTERVAL if self.awaiting_sub else self._refresh_interval
+            )
+            if self._manual_disconnect or self._backing_off():
                 continue
             async with self._command_lock:
-                if self._connected:
+                if self._connected and not self.awaiting_sub:
                     continue
                 try:
                     await self._ensure_live(user_initiated=False)
@@ -453,7 +487,7 @@ class SVSSubwooferCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """
         while True:
             await asyncio.sleep(KEEP_ALIVE_INTERVAL)
-            if self._manual_disconnect or time.monotonic() < self._retry_at:
+            if self._manual_disconnect or self._backing_off():
                 continue
             async with self._command_lock:
                 if not (self._connected and self._client and self._client.is_connected):
@@ -469,8 +503,8 @@ class SVSSubwooferCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 if self._quiet_char_client is not self._client:
                     self._quiet_char_client = self._client
                     self._quiet_char = self._select_quiet_characteristic()
-                if self._quiet_char is None:
-                    # Nothing quiet to read: check the way Constant does
+                if self._quiet_char is None or self.awaiting_sub:
+                    # A Device Information read can't supply the initial settings
                     try:
                         await self._ensure_live(user_initiated=False)
                     except UpdateFailed as err:
@@ -528,7 +562,7 @@ class SVSSubwooferCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             await asyncio.sleep(KEEP_ALIVE_INTERVAL)
             # Back off while the sub keeps not answering, so endless
             # reconnects do not load the sub or a shared Bluetooth proxy
-            if self._manual_disconnect or time.monotonic() < self._retry_at:
+            if self._manual_disconnect or self._backing_off():
                 continue
             async with self._command_lock:
                 try:
@@ -644,7 +678,7 @@ class SVSSubwooferCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if client is not self._client:
             # Callback from a client we already released
             return
-        _LOGGER.warning("Disconnected from SVS Subwoofer at %s", self.address)
+        _LOGGER.info("Disconnected from SVS Subwoofer at %s", self.address)
         was_responsive = self._responsive
         self._connected = False
         self._responsive = False
@@ -682,6 +716,10 @@ class SVSSubwooferCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self._update_device_versions(validated)
                 if any(param in validated for param in PRESET_PARAMS):
                     self._update_active_preset()
+                    if self.awaiting_sub:
+                        # Groups can now include this subwoofer
+                        self.awaiting_sub = False
+                        async_dispatcher_send(self.hass, SIGNAL_SUBWOOFERS_CHANGED)
                 if all(param in validated for param in PRESET_PARAMS):
                     self._settings_event.set()
                 # Notify listeners of new data
@@ -752,7 +790,9 @@ class SVSSubwooferCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         try:
             await self._connect()
         except UpdateFailed:
-            self._note_silence()
+            # Only count a missed reply if Bluetooth can find the subwoofer
+            if self.in_range:
+                self._note_silence()
             raise
 
     async def _ensure_writable(self) -> bool:
