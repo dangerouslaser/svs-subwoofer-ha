@@ -15,6 +15,7 @@ from bleak_retry_connector import BleakNotFoundError, establish_connection
 from homeassistant.components.bluetooth import async_ble_device_from_address
 from homeassistant.const import CONF_DEVICE_ID, CONF_TYPE
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.storage import Store
@@ -825,6 +826,8 @@ class SVSSubwooferCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         Returns:
             True if command was sent successfully.
+
+        Raises HomeAssistantError, and loads nothing, if the preset is empty.
         """
         if not 1 <= preset_number <= 4:
             _LOGGER.error("Invalid preset number: %s", preset_number)
@@ -838,10 +841,24 @@ class SVSSubwooferCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if not frame:
                 return False
 
+            # A probe sent just before (see _ensure_writable) can still be
+            # answering; its reply must not count as the load's
+            await self._async_wait_quiet()
+            # Loading an empty preset would blank every setting on the sub.
+            # Default (4) is built in, so it cannot be empty
+            if preset_number != 4 and await self._async_preset_is_empty(preset_number):
+                self._schedule_idle_disconnect()
+                message = (
+                    f"Preset {preset_number} on {self.device_name} is empty, so it"
+                    " was not loaded"
+                )
+                _LOGGER.warning(message)
+                raise HomeAssistantError(message)
+            if not self._connected:
+                _LOGGER.error("Failed to load preset: connection lost")
+                return False
+
             try:
-                # A probe sent just before (see _ensure_writable) can still be
-                # answering; its reply must not count as the load's
-                await self._async_wait_quiet()
                 # Hold off preset evaluation until the new settings are recorded
                 self._loading_preset = True
                 # Show the preset as active at once; the sub follows with its
@@ -920,6 +937,26 @@ class SVSSubwooferCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 return False
             finally:
                 self._loading_preset = False
+
+    async def _async_preset_is_empty(self, preset_number: int) -> bool:
+        """Read a preset without loading it; return True if it was never saved.
+
+        Without an answer it counts as saved, and is loaded as any other.
+        Caller must hold _command_lock.
+        """
+        param = f"PRESET{preset_number}EMPTY"
+        frame, meta = svs_encode("MEMREAD", param)
+        self.data.pop(param, None)
+        try:
+            _LOGGER.debug("Requesting: %s", meta)
+            await self._client.write_gatt_char(SVS_CHAR_UUID, frame)
+        except BleakError as err:
+            _LOGGER.debug("Failed to request %s: %s", param, err)
+            return False
+        deadline = time.monotonic() + PRESET_SETTINGS_TIMEOUT
+        while param not in self.data and time.monotonic() < deadline:
+            await asyncio.sleep(0.1)
+        return self.data.get(param, False)
 
     async def _async_wait_quiet(self) -> None:
         """Wait until the sub has been silent for a moment.

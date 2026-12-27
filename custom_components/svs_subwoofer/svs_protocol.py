@@ -43,7 +43,7 @@ class SVSParameter:
     id: int
     offset: int
     limits: list[Any]
-    limits_type: int | str  # 0=continuous, 1=discrete, 2=string, "group"
+    limits_type: int | str  # 0=continuous, 1=discrete, 2=string, 3=blank, "group"
     n_bytes: int
     reset_id: int
 
@@ -155,6 +155,17 @@ SVS_PARAMS: dict[str, SVSParameter] = {
     ),
     "PORTTUNING": SVSParameter(
         id=4, offset=0x32, limits=[20, 30], limits_type=1, n_bytes=2, reset_id=11
+    ),
+    # The settings saved in each preset, laid out as the current ones are. Read
+    # only to see whether anything was ever saved there
+    "PRESET1EMPTY": SVSParameter(
+        id=5, offset=0x0, limits=[None], limits_type=3, n_bytes=52, reset_id=-1
+    ),
+    "PRESET2EMPTY": SVSParameter(
+        id=6, offset=0x0, limits=[None], limits_type=3, n_bytes=52, reset_id=-1
+    ),
+    "PRESET3EMPTY": SVSParameter(
+        id=7, offset=0x0, limits=[None], limits_type=3, n_bytes=52, reset_id=-1
     ),
     "PRESET1NAME": SVSParameter(
         id=8, offset=0x0, limits=[""], limits_type=2, n_bytes=8, reset_id=13
@@ -383,6 +394,11 @@ def svs_decode(frame: bytes) -> dict[str, Any]:
                         value = raw_bytes.decode("utf-8", errors="replace").rstrip(
                             "\x00"
                         )
+                    elif param_info.limits_type == 3:
+                        # Memory that was never written is all 0xFF. The first
+                        # four values (display and standby) are not part of a
+                        # preset, so they are blank in a saved one too
+                        value = not raw_bytes[8:].strip(b"\xff")
                     else:
                         # Numeric value
                         raw_int = int.from_bytes(raw_bytes, "little")

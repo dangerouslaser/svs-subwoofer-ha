@@ -129,7 +129,7 @@ SVS subwoofers do not report which preset is loaded (the SVS app shows "NONE" fo
 - **Manual**: Manual was selected, or a setting was changed from Home Assistant, after the preset was loaded. It stays Manual until a preset is loaded, even if the settings are changed back to match a preset, and it survives a restart. It is also shown when every preset is recorded and none of them matches.
 - **Unknown**: the settings do not match any recorded preset, and some presets have not been recorded yet, so one of those might be active.
 
-To get the most from this, load each preset from Home Assistant once. Standby mode is a system setting and is ignored when comparing. Selecting "Manual" marks the current settings as manual without changing anything on the subwoofer.
+To get the most from this, load each preset from Home Assistant once. Save something in a preset first: loading an empty one would blank the settings on the subwoofer. Home Assistant does not load a preset that the subwoofer reports as empty. Standby mode is a system setting and is ignored when comparing. Selecting "Manual" marks the current settings as manual without changing anything on the subwoofer.
 
 ### Switches (Toggles)
 

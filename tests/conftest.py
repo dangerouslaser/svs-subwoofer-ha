@@ -89,6 +89,8 @@ DEFAULT_SETTINGS: dict[str, float] = {
 PRESET_NAMES = ["HIGH", "MEDIUM", "LOW"]
 # Preset number -> volume; presets differ only in volume, as on the test subs
 PRESET_VOLUMES = {1: -10, 2: -15, 3: -20, 4: -25}
+# A preset that was never saved: every value is 0xFFFF, which is also -0.1
+EMPTY_PRESET = dict.fromkeys(LAYOUT, -0.1)
 
 
 def encode_value(value: float) -> bytes:
@@ -130,6 +132,9 @@ class FakeSubwoofer:
       separate standby frame, packed back to back into 20-byte notifications
       (packing="real"), or each frame in its own notifications ("separate")
     - Loading a preset applies it and pushes offsets 0x08 to 0x33 unasked
+    - Reading memory ID 5, 6, or 7 returns preset 1, 2, or 3, whose first four
+      values (display and standby) are blank, as observed on an SB-2000 Pro
+    - reads_presets=False does not answer such a read
     - Writes are applied but not echoed
     - silent=True accepts the connection and answers nothing
     - ignore_loads=N ignores the next N preset loads, as if they were lost
@@ -162,6 +167,7 @@ class FakeSubwoofer:
         self.packing = "separate"
         self.silent = False
         self.ignore_loads = 0
+        self.reads_presets = True
         self.lose_names: dict[int, int] = {}
         self.refuse_connects = 0
         self.connect_delay = 0.0
@@ -203,6 +209,14 @@ class FakeSubwoofer:
                         read_response(4, 4, encode_value(self.settings["STANDBY"]))
                     )
                 return replies
+            if 5 <= memory_id <= 7:
+                if not self.reads_presets:
+                    return []
+                preset = EMPTY_PRESET | {
+                    name: self.presets[memory_id - 4][name] for name in LAYOUT[4:]
+                }
+                data = b"".join(encode_value(preset[name]) for name in LAYOUT)
+                return [read_response(memory_id, offset, data[offset : offset + size])]
             if 8 <= memory_id <= 10:
                 slot = memory_id - 7
                 if self.lose_names.get(slot):
