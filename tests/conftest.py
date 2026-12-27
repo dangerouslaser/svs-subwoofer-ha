@@ -136,6 +136,7 @@ class FakeSubwoofer:
       switching it off does; off=False brings it back
     - ignore_loads=N ignores the next N preset loads, as if they were lost
     - lose_names={slot: N} loses the next N name replies for a preset slot
+    - lose_settings=N loses the next N replies to a full settings read
     - refuse_connects=N refuses the next N connections, as if out of range
     - connect_delay=S keeps a connection being set up for S seconds after the
       link is open (as discovering its services does)
@@ -166,6 +167,7 @@ class FakeSubwoofer:
         self.off = False
         self.ignore_loads = 0
         self.lose_names: dict[int, int] = {}
+        self.lose_settings = 0
         self.refuse_connects = 0
         self.connect_delay = 0.0
         self.fail_loads = 0
@@ -202,6 +204,9 @@ class FakeSubwoofer:
             memory_id = int.from_bytes(body[0:4], "little")
             offset = int.from_bytes(body[4:6], "little")
             size = int.from_bytes(body[6:8], "little")
+            if memory_id == 4 and self.lose_settings:
+                self.lose_settings -= 1
+                return []
             if memory_id == 4:
                 replies = [
                     read_response(4, offset, self.settings_bytes(offset, offset + size))

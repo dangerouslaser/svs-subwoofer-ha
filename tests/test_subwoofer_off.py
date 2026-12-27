@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from unittest.mock import patch
 
 import pytest
@@ -108,6 +109,21 @@ async def test_sub_that_does_not_answer_when_it_comes_on_is_tried_again(
     assert _state(hass, "number", "volume") == "-15.0"
 
 
+async def test_link_lost_during_the_first_connection_is_tried_again(
+    hass: HomeAssistant, sub: FakeSubwoofer, setup_entry: SetupEntry
+) -> None:
+    """A sub that goes away after its first answer is still looked for."""
+    entry = await setup_entry()
+    await _restart_while_off(hass, sub, entry)
+    # The first name is answered, then the link drops before the settings are in
+    sub.lose_settings = 1
+    sub.drop_after_writes = 3
+    sub.off = False
+    await settle(1.0)
+    assert _state(hass, "binary_sensor", "connected") == "on"
+    assert _state(hass, "number", "volume") == "-15.0"
+
+
 async def test_command_to_a_sub_that_is_off_fails(
     hass: HomeAssistant, sub: FakeSubwoofer, setup_entry: SetupEntry
 ) -> None:
@@ -147,6 +163,29 @@ async def test_sub_that_was_off_is_reconnected_without_a_delay(
     await setup_entry({"connection_mode": mode})
     await sub.turn_off()
     await settle(1.0)
+    sub.off = False
+    await settle(1.0)
+    assert _state(hass, "binary_sensor", "connected") == "on"
+
+
+@pytest.mark.parametrize("mode", ["constant", "quiet"])
+async def test_back_off_ends_once_the_sub_is_out_of_sight(
+    hass: HomeAssistant, sub: FakeSubwoofer, setup_entry: SetupEntry, mode: str
+) -> None:
+    """Bluetooth goes on listing a sub for some minutes after it is switched off.
+
+    The reconnects that fail in that time back off, but that must not delay the
+    connection when the sub is switched on again later.
+    """
+    entry = await setup_entry({"connection_mode": mode})
+    sub.refuse_connects = 100
+    await sub.client.disconnect()
+    await settle(1.0)
+    assert entry.runtime_data._retry_at > time.monotonic() + 10
+    # Now Bluetooth has forgotten it
+    await sub.turn_off()
+    await settle(0.5)
+    sub.refuse_connects = 0
     sub.off = False
     await settle(1.0)
     assert _state(hass, "binary_sensor", "connected") == "on"

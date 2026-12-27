@@ -76,7 +76,7 @@ Quiet reads a field of the standard Bluetooth Device Information service (the se
 
 If a subwoofer stops responding while Constant or Quiet keeps it connected, automatic reconnects back off to 30 seconds, then 1, 2, and 5 minutes apart, so a stuck subwoofer is not flooded with connections (which can also disturb other devices on the same Bluetooth proxy). A command or the Reconnect button always tries immediately.
 
-A subwoofer that is off or asleep has its Bluetooth off too, and that is not treated as a problem. If it is off when Home Assistant starts, the subwoofer is set up all the same: **Connected** is off and its settings are unknown until it is switched on, and Home Assistant connects within 30 seconds of seeing it. Only a subwoofer that has never been connected has to be on.
+A subwoofer that is off or asleep has its Bluetooth off too, and that is not treated as a problem. If it is off when Home Assistant starts, the subwoofer is set up all the same: **Connected** is off and its settings are unknown until it is switched on, and Home Assistant connects about 30 seconds after seeing it at the latest. Only a subwoofer that has never been connected has to be on.
 
 Earlier versions had a single **Stay connected** checkbox. A subwoofer that had it on uses **Constant** (the same behavior) after updating, and the others use **Periodic**. You can choose another mode, such as **Quiet**, in the dialog.
 

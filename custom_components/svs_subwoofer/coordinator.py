@@ -159,7 +159,7 @@ class SVSSubwooferCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._idle_timeout = idle_timeout
         self._refresh_interval = refresh_interval
         self._refresh_task: asyncio.Task | None = None
-        # The sub was off or asleep at the start, and has not answered yet
+        # The sub was off or asleep at the start, and has not been read yet
         self._awaiting_sub = False
         self._client: BleakClient | None = None
         self._frame_assembler = FrameAssembler()
@@ -381,6 +381,17 @@ class SVSSubwooferCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             delay,
         )
 
+    def _backing_off(self) -> bool:
+        """Return True while an automatic reconnect is not due yet.
+
+        A sub that Bluetooth does not see is off, and starts afresh once it is
+        back: what failed as it went off must not delay that.
+        """
+        if not self.in_range:
+            self._silent_attempts = 0
+            self._retry_at = 0.0
+        return time.monotonic() < self._retry_at
+
     def _schedule_idle_disconnect(self) -> None:
         """Schedule disconnection after idle timeout.
 
@@ -433,17 +444,19 @@ class SVSSubwooferCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         Connecting reads all settings; the idle timer then disconnects again.
         Nothing is done while a connection is already open. A sub that was off
-        at the start is looked for until it has answered once, also without a
+        at the start is looked for until it has been read once, also without a
         refresh interval.
         """
         while self._awaiting_sub or self._refresh_interval > 0:
             await asyncio.sleep(
                 KEEP_ALIVE_INTERVAL if self._awaiting_sub else self._refresh_interval
             )
-            if self._manual_disconnect or time.monotonic() < self._retry_at:
+            if self._manual_disconnect or self._backing_off():
                 continue
             async with self._command_lock:
                 if self._connected:
+                    # A command connected it in the meantime
+                    self._awaiting_sub = self._awaiting_sub and not self._responsive
                     continue
                 try:
                     await self._ensure_live(user_initiated=False)
@@ -459,6 +472,7 @@ class SVSSubwooferCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     self._note_silence()
                     continue
                 _LOGGER.debug("Periodic connection refreshed %s", self.address)
+                self._awaiting_sub = False
                 self._schedule_idle_disconnect()
 
     async def _async_wait_responsive(self) -> bool:
@@ -476,7 +490,7 @@ class SVSSubwooferCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """
         while True:
             await asyncio.sleep(KEEP_ALIVE_INTERVAL)
-            if self._manual_disconnect or time.monotonic() < self._retry_at:
+            if self._manual_disconnect or self._backing_off():
                 continue
             async with self._command_lock:
                 if not (self._connected and self._client and self._client.is_connected):
@@ -551,7 +565,7 @@ class SVSSubwooferCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             await asyncio.sleep(KEEP_ALIVE_INTERVAL)
             # Back off while the sub keeps not answering, so endless
             # reconnects do not load the sub or a shared Bluetooth proxy
-            if self._manual_disconnect or time.monotonic() < self._retry_at:
+            if self._manual_disconnect or self._backing_off():
                 continue
             async with self._command_lock:
                 try:
@@ -688,7 +702,6 @@ class SVSSubwooferCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._rx_event.set()
         if not self._responsive:
             # First answer on this connection: the sub is really connected
-            self._awaiting_sub = False
             self._responsive = True
             self._silent_attempts = 0
             self._retry_at = 0.0
