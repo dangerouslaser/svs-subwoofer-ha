@@ -14,8 +14,17 @@ from custom_components.svs_subwoofer import (
     device_action,
 )
 from custom_components.svs_subwoofer.const import DOMAIN
+from custom_components.svs_subwoofer.svs_protocol import svs_decode, svs_encode
 
-from .conftest import ADDRESS, NAME, FakeSubwoofer, SetupEntry, entity_id, settle
+from .conftest import (
+    ADDRESS,
+    EMPTY_PRESET,
+    NAME,
+    FakeSubwoofer,
+    SetupEntry,
+    entity_id,
+    settle,
+)
 
 
 async def _select(hass: HomeAssistant, option: str) -> None:
@@ -98,14 +107,14 @@ async def test_preset_loaded_outside_ha_is_recognized(
     assert _preset(hass) == "LOW"
 
 
-async def test_preset_load_sends_only_the_load_command(
+async def test_preset_load_sends_only_the_slot_read_and_the_load(
     hass: HomeAssistant, sub: FakeSubwoofer, setup_entry: SetupEntry
 ) -> None:
-    """A load relies on the sub's own reply instead of extra requests."""
+    """After a load, the sub's own reply is relied on instead of a request."""
     await setup_entry()
     frames_before = len(sub.received)
     await _select(hass, "HIGH")
-    assert sub.frame_types()[frames_before:] == ["0704"]
+    assert sub.frame_types()[frames_before:] == ["f11f", "0704"]
 
 
 async def test_lost_preset_load_is_resent(
@@ -116,7 +125,7 @@ async def test_lost_preset_load_is_resent(
     sub.ignore_loads = 1
     frames_before = len(sub.received)
     await _select(hass, "HIGH")
-    assert sub.frame_types()[frames_before:] == ["0704", "0704"]
+    assert sub.frame_types()[frames_before:] == ["f11f", "0704", "0704"]
     assert sub.settings["VOLUME"] == -10
     assert _preset(hass) == "HIGH"
 
@@ -306,3 +315,134 @@ async def test_load_preset_device_action_reports_a_failed_load(
         await device_action.async_call_action_from_config(
             hass, {**config, "preset": 1}, {}, None
         )
+
+
+def _loads(sub: FakeSubwoofer) -> int:
+    """Return how many preset loads the sub was sent."""
+    return sub.frame_types().count("0704")
+
+
+@pytest.mark.parametrize("packing", ["separate", "real"])
+async def test_empty_preset_is_not_loaded(
+    hass: HomeAssistant, sub: FakeSubwoofer, setup_entry: SetupEntry, packing: str
+) -> None:
+    """A preset that was never saved is refused before anything changes."""
+    sub.packing = packing
+    sub.presets[2] = dict(EMPTY_PRESET)
+    await setup_entry()
+    await _select(hass, "HIGH")
+    before, loads = dict(sub.settings), _loads(sub)
+    with pytest.raises(HomeAssistantError, match="Preset 2 on Test Sub is empty"):
+        await _select(hass, "MEDIUM")
+    await settle(1.0)
+    assert _loads(sub) == loads
+    assert sub.settings == before
+    assert _preset(hass) == "HIGH"
+    assert hass.states.get(entity_id(hass, "number", "volume")).state == "-10.0"
+
+
+async def test_empty_preset_keeps_manual(
+    hass: HomeAssistant, sub: FakeSubwoofer, setup_entry: SetupEntry
+) -> None:
+    """Refusing an empty preset does not end Manual."""
+    sub.presets[2] = dict(EMPTY_PRESET)
+    await setup_entry()
+    await _select(hass, "HIGH")
+    await _select(hass, "Manual")
+    await _select_failing(hass, "MEDIUM")
+    assert _preset(hass) == "Manual"
+
+
+async def test_preset_can_be_loaded_once_it_is_saved(
+    hass: HomeAssistant, sub: FakeSubwoofer, setup_entry: SetupEntry
+) -> None:
+    """The slot is read at every load, so saving to it is enough."""
+    sub.presets[2] = dict(EMPTY_PRESET)
+    entry = await setup_entry()
+    await _select_failing(hass, "MEDIUM")
+    assert await entry.runtime_data.async_save_preset(2)
+    await _select(hass, "HIGH")
+    await _select(hass, "MEDIUM")
+    assert sub.settings["VOLUME"] == -15
+    assert _preset(hass) == "MEDIUM"
+
+
+async def test_sub_that_does_not_answer_the_check_still_loads_presets(
+    hass: HomeAssistant, sub: FakeSubwoofer, setup_entry: SetupEntry
+) -> None:
+    """Without an answer, the preset is loaded as before."""
+    sub.reads_presets = False
+    await setup_entry()
+    await _select(hass, "HIGH")
+    assert _preset(hass) == "HIGH"
+
+
+async def test_empty_preset_is_seen_behind_an_earlier_reply(
+    hass: HomeAssistant, sub: FakeSubwoofer, setup_entry: SetupEntry
+) -> None:
+    """The probe before the command is still answering when the check is due."""
+    sub.presets[2] = dict(EMPTY_PRESET)
+    await setup_entry()
+    sub.late_replies = 0.25
+    with patch.object(coordinator_module, "LIVENESS_STALE_AFTER", 0.0):
+        await _select_failing(hass, "MEDIUM")
+    assert _loads(sub) == 0
+
+
+async def test_link_lost_during_the_check_fails_the_load(
+    hass: HomeAssistant, sub: FakeSubwoofer, setup_entry: SetupEntry
+) -> None:
+    """Nothing is loaded, and the preset shown before stays."""
+    await setup_entry()
+    await _select(hass, "HIGH")
+    loads = _loads(sub)
+    sub.drop_after_writes = 1
+    await _select_failing(hass, "MEDIUM")
+    assert _loads(sub) == loads
+    assert _preset(hass) == "HIGH"
+
+
+async def test_default_is_loaded_without_a_check(
+    hass: HomeAssistant, sub: FakeSubwoofer, setup_entry: SetupEntry
+) -> None:
+    """Default is built in, so it has no slot that could be empty."""
+    await setup_entry()
+    frames_before = len(sub.received)
+    await _select(hass, "Default")
+    assert sub.frame_types()[frames_before:] == ["0704"]
+    assert sub.settings["VOLUME"] == -25
+
+
+async def test_preset_at_minus_0_1_db_is_not_empty(
+    hass: HomeAssistant, sub: FakeSubwoofer, setup_entry: SetupEntry
+) -> None:
+    """-0.1 dB has the same bytes as blank memory, but the rest does not."""
+    sub.presets[2] |= {"VOLUME": -0.1, "PEQ1_BOOST": -0.1}
+    await setup_entry()
+    await _select(hass, "MEDIUM")
+    assert _preset(hass) == "MEDIUM"
+    assert hass.states.get(entity_id(hass, "number", "volume")).state == "-0.1"
+
+
+async def test_load_preset_service_names_the_sub_with_the_empty_preset(
+    hass: HomeAssistant, sub: FakeSubwoofer, setup_entry: SetupEntry
+) -> None:
+    """The service fails, names the subwoofer, and changes nothing."""
+    sub.presets[2] = dict(EMPTY_PRESET)
+    await setup_entry()
+    data = {"device_ids": [_device_id(hass)], "preset": 2}
+    before = dict(sub.settings)
+    with pytest.raises(HomeAssistantError, match=NAME):
+        await hass.services.async_call(DOMAIN, "load_preset", data, blocking=True)
+    assert sub.settings == before
+
+
+def test_saved_preset_as_a_real_sub_answers_it() -> None:
+    """The request and the answer of an SB-2000 Pro for a preset that was saved."""
+    request, _ = svs_encode("MEMREAD", "PRESET1EMPTY")
+    assert request.hex() == "aaf11f0f000500000000003400603d"
+    answer = bytes.fromhex(
+        "aaf2004700000000000500000000003400ffffffffffffffff0000200378000000f401ffff"
+        "0a000000f401ffff0a000000f401ffff0a000000fa00780038ff00000000c8009b2d"
+    )
+    assert svs_decode(answer)["VALIDATED_VALUES"] == {"PRESET1EMPTY": False}
