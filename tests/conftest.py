@@ -141,6 +141,9 @@ class FakeSubwoofer:
     - fail_writes=N fails the next N setting writes, as a lost link would
     - drop_after_writes=N drops the link on the Nth write from now, failing
       that write, as a sub that goes away part-way through a read does
+    - fail_info_reads=N fails the next N reads of a standard field, as a
+      Bluetooth proxy that went away does
+    - time_out_disconnects=N times out the next N disconnects, for the same reason
     - late_replies=S delivers a read's reply after its first fragment S seconds
       late, as a slow link does (the probe before a command can then still be
       answering when the command goes out)
@@ -168,6 +171,8 @@ class FakeSubwoofer:
         self.fail_loads = 0
         self.fail_writes = 0
         self.drop_after_writes = 0
+        self.fail_info_reads = 0
+        self.time_out_disconnects = 0
         self.late_replies = 0.0
         self.client: FakeBleakClient | None = None
         self.connects = 0
@@ -316,11 +321,18 @@ class FakeBleakClient:
         if not self.is_connected:
             raise BleakError("Not connected")
         self.sub.info_reads.append(uuid)
+        if self.sub.fail_info_reads:
+            self.sub.fail_info_reads -= 1
+            raise BleakError("The fake Bluetooth proxy is gone")
         if uuid not in self.sub.device_info:
             raise BleakError(f"Characteristic {uuid} not found")
         return bytearray(self.sub.device_info[uuid])
 
     async def disconnect(self) -> bool:
+        if self.sub.time_out_disconnects:
+            self.sub.time_out_disconnects -= 1
+            self.is_connected = False
+            raise TimeoutError
         if self.is_connected:
             self.is_connected = False
             if self.disconnected_callback:

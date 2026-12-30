@@ -620,8 +620,10 @@ class SVSSubwooferCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if client and client.is_connected:
             try:
                 await client.disconnect()
-            except BleakError as err:
-                _LOGGER.debug("Error disconnecting from %s: %s", self.address, err)
+            except (BleakError, TimeoutError) as err:
+                # Disconnecting times out when the Bluetooth proxy is gone.
+                # The client is given up either way.
+                _LOGGER.debug("Error disconnecting from %s: %r", self.address, err)
 
     async def _async_drop_connection(self) -> None:
         """Tear down the connection and publish the disconnected state.

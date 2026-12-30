@@ -7,7 +7,8 @@ from unittest.mock import patch
 
 import pytest
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
-from homeassistant.core import HomeAssistant
+from homeassistant.core import Event, HomeAssistant, callback
+from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.update_coordinator import UpdateFailed
 
 from custom_components.svs_subwoofer import coordinator as coordinator_module
@@ -98,3 +99,46 @@ async def test_link_lost_while_reading_settings_fails_the_connect(
     await coordinator.async_reconnect()
     await settle()
     assert coordinator.is_connected
+
+
+async def test_quiet_reconnects_after_a_disconnect_that_times_out(
+    hass: HomeAssistant, sub: FakeSubwoofer, setup_entry: SetupEntry
+) -> None:
+    """A Bluetooth proxy that goes away does not end the Quiet connection.
+
+    Disconnecting through it times out. The subwoofer is still shown as
+    disconnected, and then connects again.
+    """
+    states: list[str] = []
+
+    @callback
+    def record(event: Event) -> None:
+        states.append(event.data["new_state"].state)
+
+    with patch.object(coordinator_module, "KEEP_ALIVE_INTERVAL", 0.1):
+        await setup_entry({"connection_mode": "quiet"})
+        connected = entity_id(hass, "binary_sensor", "connected")
+        assert hass.states.get(connected).state == "on"
+        unsub = async_track_state_change_event(hass, connected, record)
+        sub.fail_info_reads = 1
+        sub.time_out_disconnects = 1
+        await settle(1.0)
+        unsub()
+    assert states == ["off", "on"]
+    assert sub.connects == 2
+
+
+async def test_disconnect_that_times_out_shows_disconnected(
+    hass: HomeAssistant, sub: FakeSubwoofer, setup_entry: SetupEntry
+) -> None:
+    """The Disconnect button does not fail when disconnecting times out."""
+    await setup_entry()
+    sub.time_out_disconnects = 1
+    await hass.services.async_call(
+        "button",
+        "press",
+        {"entity_id": entity_id(hass, "button", "disconnect")},
+        blocking=True,
+    )
+    await settle()
+    assert hass.states.get(entity_id(hass, "binary_sensor", "connected")).state == "off"
