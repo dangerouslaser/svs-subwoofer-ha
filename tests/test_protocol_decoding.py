@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 from homeassistant.core import HomeAssistant
 
 from custom_components.svs_subwoofer.svs_protocol import FrameAssembler, svs_decode
@@ -40,6 +41,48 @@ def test_every_split_of_two_packed_frames() -> None:
         for chunk in (stream[:cut], stream[cut:]):
             frames += assembler.add_data(chunk)
         assert [len(frame["VALIDATED_VALUES"]) for frame in frames] == [26, 1], cut
+
+
+# A PB-4000's settings after a preset load, from the log in issue #18, as the
+# four notifications it arrived in
+PB4000_SETTINGS = [
+    bytes.fromhex(chunk)
+    for chunk in (
+        "aaf20047000000000004000000000034000a0064",
+        "0000000000000020037800000076021400180000",
+        "0076020a0014000000f40100000a000000fa0078",
+        "0060ff00000000a000726e",
+    )
+]
+
+
+@pytest.mark.parametrize("copies", [1, 2, 3])
+def test_repeated_notifications_from_a_real_log(copies: int) -> None:
+    """A reply whose notifications each arrive several times is read once."""
+    assembler = FrameAssembler()
+    frames = [
+        frame
+        for chunk in PB4000_SETTINGS
+        for _ in range(copies)
+        for frame in assembler.add_data(chunk)
+    ]
+    assert len(frames) == 1
+    assert frames[0]["VALIDATED_VALUES"]["VOLUME"] == -16
+
+
+@pytest.mark.parametrize("copies", [1, 2, 3])
+def test_repeated_notifications_at_every_size(copies: int) -> None:
+    """Two packed frames are read at every size from BLE's smallest, 20 bytes."""
+    settings = b"".join(encode_value(DEFAULT_SETTINGS[name]) for name in LAYOUT)
+    stream = read_response(4, 0, settings) + read_response(4, 4, encode_value(2))
+    for size in range(20, len(stream) + 1):
+        assembler = FrameAssembler()
+        values: dict[str, float] = {}
+        for start in range(0, len(stream), size):
+            for _ in range(copies):
+                for frame in assembler.add_data(stream[start : start + size]):
+                    values |= frame["VALIDATED_VALUES"]
+        assert values == DEFAULT_SETTINGS | {"STANDBY": 2}, size
 
 
 def test_garbage_before_a_frame_is_skipped() -> None:

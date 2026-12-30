@@ -108,6 +108,19 @@ async def test_preset_load_sends_only_the_load_command(
     assert sub.frame_types()[frames_before:] == ["0704"]
 
 
+@pytest.mark.parametrize("copies", [2, 3])
+async def test_preset_load_is_confirmed_by_repeated_notifications(
+    hass: HomeAssistant, sub: FakeSubwoofer, setup_entry: SetupEntry, copies: int
+) -> None:
+    """A load is confirmed when each notification arrives several times."""
+    sub.copies = copies
+    await setup_entry()
+    sub.received.clear()
+    await _select(hass, "LOW")
+    assert _preset(hass) == "LOW"
+    assert sub.frame_types().count("0704") == 1
+
+
 async def test_lost_preset_load_is_resent(
     hass: HomeAssistant, sub: FakeSubwoofer, setup_entry: SetupEntry
 ) -> None:

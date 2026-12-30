@@ -129,6 +129,8 @@ class FakeSubwoofer:
     - A full settings read is answered with the settings frame followed by a
       separate standby frame, packed back to back into 20-byte notifications
       (packing="real"), or each frame in its own notifications ("separate")
+    - copies=N delivers every notification N times, as some local Bluetooth
+      adapters do after reconnects
     - Loading a preset applies it and pushes offsets 0x08 to 0x33 unasked
     - Writes are applied but not echoed
     - silent=True accepts the connection and answers nothing
@@ -160,6 +162,7 @@ class FakeSubwoofer:
             MANUFACTURER_UUID: b"SVS",
         }
         self.packing = "separate"
+        self.copies = 1
         self.silent = False
         self.ignore_loads = 0
         self.lose_names: dict[int, int] = {}
@@ -309,8 +312,9 @@ class FakeBleakClient:
                 loop.call_soon(self._notify, chunk)
 
     def _notify(self, chunk: bytes) -> None:
-        if self.is_connected and self.callback:
-            self.callback(None, bytearray(chunk))
+        for _ in range(self.sub.copies):
+            if self.is_connected and self.callback:
+                self.callback(None, bytearray(chunk))
 
     async def read_gatt_char(self, uuid: str) -> bytearray:
         if not self.is_connected:

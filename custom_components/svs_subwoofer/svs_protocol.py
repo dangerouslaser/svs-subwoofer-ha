@@ -449,11 +449,17 @@ class FrameAssembler:
     can carry the end of one frame and the start of the next. The stream is
     buffered and cut into frames using the length field in each frame header,
     so frame boundaries do not have to line up with notification boundaries.
+
+    Some Bluetooth adapters deliver each notification several times in a row.
+    The copies would corrupt a frame split across notifications, so they are
+    skipped while a frame is incomplete. A full notification holds at least
+    20 bytes, and no frame repeats that many bytes in a row.
     """
 
     def __init__(self) -> None:
         """Initialize frame assembler."""
         self._buffer: bytes = b""
+        self._last_data: bytes = b""
 
     def add_data(self, data: bytes) -> list[dict[str, Any]]:
         """Add received data and return every frame it completes.
@@ -464,7 +470,11 @@ class FrameAssembler:
         Returns:
             Decoded frames completed by this data, in the order received.
         """
-        self._buffer += bytes(data)
+        data = bytes(data)
+        if self._buffer and data == self._last_data:
+            return []
+        self._last_data = data
+        self._buffer += data
         frames: list[dict[str, Any]] = []
 
         while self._buffer:
@@ -515,3 +525,4 @@ class FrameAssembler:
     def reset(self) -> None:
         """Reset the frame assembler state."""
         self._buffer = b""
+        self._last_data = b""
