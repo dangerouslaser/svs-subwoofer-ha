@@ -371,8 +371,9 @@ class SVSSubwooferCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._cancel_idle_disconnect()
         if self._keep_alive or self._quiet_keep_alive:
             return
-        self._idle_disconnect_task = self.hass.async_create_task(
-            self._idle_disconnect_timer()
+        self._idle_disconnect_task = self.hass.async_create_background_task(
+            self._idle_disconnect_timer(),
+            f"svs_subwoofer idle disconnect {self.address}",
         )
 
     def _cancel_idle_disconnect(self) -> None:
@@ -1116,11 +1117,12 @@ class SVSSubwooferCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self._quiet_keep_alive_task,
                 self._refresh_task,
                 self._names_task,
+                self._idle_disconnect_task,
             )
             if task
         ]
         self._keep_alive_task = self._quiet_keep_alive_task = None
-        self._refresh_task = self._names_task = None
+        self._refresh_task = self._names_task = self._idle_disconnect_task = None
         for task in tasks:
             task.cancel()
         if locked:

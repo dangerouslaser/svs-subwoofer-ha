@@ -423,11 +423,7 @@ async def setup_entry(
 
 
 async def settle(seconds: float = 0.3) -> None:
-    """Let queued notifications and short delays run.
-
-    Real time instead of hass.async_block_till_done(), which would also wait
-    for the integration's idle-disconnect timer.
-    """
+    """Let queued notifications and short delays run."""
     await asyncio.sleep(seconds)
 
 

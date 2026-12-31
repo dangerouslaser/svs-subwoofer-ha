@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from unittest.mock import patch
 
@@ -97,3 +98,15 @@ async def test_subwoofer_not_found_retries_without_an_error(
     ]
     # Stop the retry
     await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_setup_does_not_block_startup(
+    hass: HomeAssistant, sub: FakeSubwoofer, setup_entry: SetupEntry
+) -> None:
+    """The idle-disconnect timer runs in the background and does not stall startup."""
+    entry = await setup_entry({"connection_mode": "periodic", "disconnect_after": 60})
+    async with asyncio.timeout(2):
+        await hass.async_block_till_done()
+    assert sub.client.is_connected
+    assert entry.runtime_data._idle_disconnect_task is not None
+    assert not entry.runtime_data._idle_disconnect_task.done()
